@@ -115,6 +115,7 @@ export async function sendTextFile(filePath: string, caption?: string) {
   );
 }
 
+/** Edits a status message. Never rejects: see the catch below. */
 export async function editMessage(
   message: number | undefined,
   newText: string,
@@ -141,10 +142,14 @@ export async function editMessage(
       },
     );
   } catch (e) {
+    // Status edits are best effort. They run inside the scrape's status
+    // callback and the storage step callback, so a Telegram network error
+    // here used to abort the scrape or the save, or reach the
+    // uncaughtException handler, and turn the run red with no data lost.
     if (canIgnoreTelegramError(e)) {
       logger(`Ignoring error`, e);
     } else {
-      throw e;
+      logger("Failed to edit Telegram message", e);
     }
   }
 }
