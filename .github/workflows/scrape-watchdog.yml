@@ -38,4 +38,3 @@ jobs:
             Scrape_Hapoalim: hapoalim
             Scrape_Cal_1: visaCal
             Scrape_Cal_2: visaCal
-            Scrape_Max: max
