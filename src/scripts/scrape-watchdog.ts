@@ -34,6 +34,12 @@ export interface Annotation {
   message?: string | null;
 }
 
+export interface WorkflowInfo {
+  id: number;
+  name: string;
+  state: string;
+}
+
 const HOUR_MS = 3_600_000;
 
 /** Parses `Workflow_Name: companyId` lines; blank lines and # comments are ignored. */
@@ -72,6 +78,26 @@ export function oksFromAnnotations(annotations: Annotation[]): string[] {
     if (a.title === "scrape-ok" && companyId) oks.push(companyId);
   }
   return oks;
+}
+
+/**
+ * Splits the expected accounts into those whose workflow is enabled and those
+ * whose workflow someone turned off (state "disabled_manually", or GitHub's
+ * "disabled_inactivity"). A turned-off workflow can't scrape, so alerting on
+ * it twice a day only hides real problems; it is listed, not failed.
+ */
+export function splitByWorkflowState(
+  expected: Expected[],
+  workflows: WorkflowInfo[],
+): { active: Expected[]; disabled: Expected[] } {
+  const active: Expected[] = [];
+  const disabled: Expected[] = [];
+  for (const e of expected) {
+    const workflow = workflows.find((w) => w.name === e.workflow);
+    if (workflow && workflow.state.startsWith("disabled")) disabled.push(e);
+    else active.push(e);
+  }
+  return { active, disabled };
 }
 
 function lastSuccess(
@@ -133,6 +159,7 @@ export function formatSummary(
   expected: Expected[],
   observations: Observation[],
   problems: Problem[],
+  disabled: Expected[] = [],
 ): string {
   const rows = expected.map((e) => {
     const problem = problems.find(
@@ -145,6 +172,9 @@ export function formatSummary(
         : "no success";
     return `| ${e.workflow} | ${e.companyId} | ${formatTime(lastSuccess(e, observations))} | ${status} |`;
   });
+  for (const e of disabled) {
+    rows.push(`| ${e.workflow} | ${e.companyId} | — | workflow disabled |`);
+  }
   return [
     "## Scrape watchdog",
     "",
@@ -179,16 +209,24 @@ async function gh<T>(path: string, token: string): Promise<T> {
 }
 
 /** Every run of the expected workflows since `since`, with its scrape-ok marks. */
+async function listWorkflows(
+  repo: string,
+  token: string,
+): Promise<WorkflowInfo[]> {
+  const { workflows } = await gh<{ workflows: WorkflowInfo[] }>(
+    `/repos/${repo}/actions/workflows?per_page=100`,
+    token,
+  );
+  return workflows;
+}
+
 async function observe(
   repo: string,
   token: string,
+  workflows: WorkflowInfo[],
   expected: Expected[],
   since: Date,
 ): Promise<Observation[]> {
-  const { workflows } = await gh<{
-    workflows: Array<{ id: number; name: string }>;
-  }>(`/repos/${repo}/actions/workflows?per_page=100`, token);
-
   const observations: Observation[] = [];
   for (const name of new Set(expected.map((e) => e.workflow))) {
     const workflow = workflows.find((w) => w.name === name);
@@ -230,13 +268,25 @@ async function observe(
 async function main(): Promise<void> {
   const repo = requireEnv("GITHUB_REPOSITORY");
   const token = requireEnv("GITHUB_TOKEN");
-  const expected = parseExpected(requireEnv("EXPECTED"));
+  const allExpected = parseExpected(requireEnv("EXPECTED"));
   const maxAgeHours = parseMaxAgeHours(process.env.MAX_AGE_HOURS);
   const now = new Date();
+
+  const workflows = await listWorkflows(repo, token);
+  const { active: expected, disabled } = splitByWorkflowState(
+    allExpected,
+    workflows,
+  );
+  for (const e of disabled) {
+    console.log(
+      `::notice title=scrape-skipped::${e.workflow} (${e.companyId}) is disabled, so it is not watched`,
+    );
+  }
 
   const observations = await observe(
     repo,
     token,
+    workflows,
     expected,
     new Date(now.getTime() - LOOKBACK_MS),
   );
@@ -246,7 +296,7 @@ async function main(): Promise<void> {
   if (summaryPath) {
     appendFileSync(
       summaryPath,
-      formatSummary(expected, observations, problems),
+      formatSummary(expected, observations, problems, disabled),
     );
   }
   for (const problem of problems) {
@@ -257,7 +307,10 @@ async function main(): Promise<void> {
   console.log(
     problems.length
       ? `${problems.length} of ${expected.length} account(s) stale`
-      : `all ${expected.length} accounts scraped successfully within ${maxAgeHours}h`,
+      : `all ${expected.length} watched accounts scraped successfully within ${maxAgeHours}h` +
+          (disabled.length
+            ? ` (${disabled.length} disabled, not watched)`
+            : ""),
   );
   process.exitCode = problems.length ? 1 : 0;
 }

@@ -5,6 +5,7 @@ import {
   oksFromAnnotations,
   parseExpected,
   parseMaxAgeHours,
+  splitByWorkflowState,
   type Observation,
 } from "./scrape-watchdog.js";
 
@@ -181,5 +182,43 @@ describe("formatSummary", () => {
     expect(summary).toContain(
       "| Scrape_Max | max | none in the last 7 days | no runs |",
     );
+  });
+});
+
+describe("splitByWorkflowState", () => {
+  const MAX = { workflow: "Scrape_Max", companyId: "max" };
+  const wf = (id: number, name: string, state: string) => ({ id, name, state });
+
+  it("leaves out workflows someone disabled, and keeps active ones", () => {
+    const { active, disabled } = splitByWorkflowState(
+      [HAPOALIM, MAX],
+      [
+        wf(1, "Scrape_Hapoalim", "active"),
+        wf(2, "Scrape_Max", "disabled_manually"),
+      ],
+    );
+    expect(active).toEqual([HAPOALIM]);
+    expect(disabled).toEqual([MAX]);
+  });
+
+  it("treats a workflow GitHub disabled for inactivity as disabled", () => {
+    const { disabled } = splitByWorkflowState(
+      [HAPOALIM],
+      [wf(1, "Scrape_Hapoalim", "disabled_inactivity")],
+    );
+    expect(disabled).toEqual([HAPOALIM]);
+  });
+
+  it("keeps an account whose workflow is missing, so observe still reports it", () => {
+    const { active } = splitByWorkflowState([HAPOALIM], []);
+    expect(active).toEqual([HAPOALIM]);
+  });
+});
+
+describe("formatSummary with disabled workflows", () => {
+  it("lists a disabled workflow as not watched", () => {
+    const MAX = { workflow: "Scrape_Max", companyId: "max" };
+    const text = formatSummary([HAPOALIM], [], [], [MAX]);
+    expect(text).toContain("| Scrape_Max | max | — | workflow disabled |");
   });
 });
